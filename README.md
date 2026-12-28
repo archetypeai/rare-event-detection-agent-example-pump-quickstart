@@ -1,5 +1,7 @@
 # Rare Event Detection on a water pump: quickstart
 
+> **New to Newton?** [Request a free 14-day trial](https://www.archetypeai.io/try-newton?utm_source=github&utm_campaign=free-trial&utm_content=rare-event-detection-agent-example-pump-quickstart&utm_medium=readme) to get an API key. No credit card needed.
+
 ## TL;DR
 
 - **What:** an agent that watches a water pump's sensors, one reading a minute,
