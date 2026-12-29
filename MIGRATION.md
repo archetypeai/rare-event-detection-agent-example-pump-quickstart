@@ -28,7 +28,7 @@ flowchart TB
     b3 --> b4["package<br/>models resolved once, no values"]
     b4 --> b5["deployment: batch"] --> b6["session per delivery file<br/><code>/events</code> <code>/results</code>"]
     b4 --> b7["deployment: serving<br/>holds a worker"] --> b8["session<br/><code>/query</code>"]
-    b3 -.->|"1-trial optimization,<br/>output_embeddings: true"| b9["embeddings blueprint"] --> b10["package → batch sessions (library view)<br/>package → serving session (the monitor)"]
+    b3 -.->|"new blueprint,<br/>output_embeddings: true"| b9["embeddings blueprint"] --> b10["package → batch sessions (library view)<br/>package → serving session (the monitor)"]
   end
   before ~~~ after
 ```
@@ -128,9 +128,10 @@ Statuses: package `building → ready | failed`; deployment `deploying → ready
 3. **Embeddings need their own blueprint.** The library view and the monitor's live
    point need each window's embeddings, which an agent returns only with
    `output_embeddings: true`. `fit/library_embeddings.py` now makes an embeddings
-   blueprint: a 1-trial optimization at Stage 5's trial's point (window 64, step 1,
-   `dot`) with the switch pinned, then promoted. Its prototypes are the class means of
-   the same windows, so it answers as Stage 5's blueprint; the monitor's bridge serves
+   blueprint from Stage 5's document with the switch on (`POST /blueprints`): the same
+   `aar_…` classifier, nothing refitted. The free trial can't create blueprints (403), so
+   there it is a 1-trial optimization at Stage 5's trial's point (window 64, step 1,
+   `dot`), promoted: its prototypes are the class means of the same windows. The monitor's bridge serves
    it, when it was made from the current Stage 5 blueprint.
 
 4. **The library view keeps every 4th window itself.** The bundle ran the library at
@@ -142,12 +143,9 @@ Statuses: package `building → ready | failed`; deployment `deploying → ready
 5. **Status is reliable, and `error` says why.** A session reaches a terminal status and
    carries `error`; `red_api.poll_session` follows `status` and prints `/events`.
 
-6. **No admin-only calls.** Two calls that would need the org-admin role are avoided or
-   have a fallback:
-   - `POST /blueprints` (registering an edited copy of a promoted blueprint, e.g. with
-     embeddings on) takes the admin role; the 1-trial optimization doesn't;
-   - choosing `blueprint_key` on promote takes it too: `fit/test.py` lets the platform
-     choose, unless you pass `--blueprint-key`.
+6. **No admin-only calls.** `POST /blueprints` takes a developer or admin key. Choosing
+   `blueprint_key` on promote can take the org-admin role: `fit/test.py` lets the platform
+   choose, unless you pass `--blueprint-key`.
 
 7. **A session's result `ref` is a root path.** `/sessions/{id}/results` returns
    `ref: "/api/files/<fil_…>/content"`, which already includes `/api`: resolve it against

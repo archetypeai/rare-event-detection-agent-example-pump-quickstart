@@ -111,7 +111,7 @@ if (!CHANNELS) {
 async function api(method, p, body) {
 	const r = await fetch(`${ENDPOINT}/agents${p}`, {
 		method,
-		headers: { Authorization: `Bearer ${KEY}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+		headers: { Authorization: `Bearer ${KEY}`, 'X-Atai-Client': 'agent_skills', ...(body ? { 'Content-Type': 'application/json' } : {}) },
 		body: body ? JSON.stringify(body) : undefined,
 		signal: AbortSignal.timeout(120_000)
 	});

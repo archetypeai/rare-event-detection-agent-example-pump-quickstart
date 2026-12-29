@@ -110,6 +110,38 @@ def base_values(m: dict) -> dict:
             "events": m["classes"], "background": m["background"]}
 
 
+def derive(source: dict, values: dict, key: str, name: str, description: str) -> dict | None:
+    """A blueprint that is `source`'s promoted document with `values` changed, created in the
+    project: the same fitted classifier (models.classification_head), nothing refitted. Only for
+    values the fit doesn't read (output_embeddings). It takes a developer or admin key. None
+    where creating is refused (403, as on the free trial), so the caller refits instead. A
+    blueprint already made under `key` is reused."""
+    project = load_state(state_path("project"))["project"]
+    doc = request("GET", f"{agents_base()}/blueprints/{source['id']}")["document"]
+    doc = {k: v for k, v in doc.items() if k != "blueprint_id"}
+    doc.update(values={**doc["values"], **values}, name=name, description=description)
+    found = [bp for bp in request("GET", f"{agents_base()}/blueprints?project_id={project}&key={key}")["data"]
+             if bp["blueprint_key"] == key]
+    if found:
+        bp = request("GET", f"{agents_base()}/blueprints/{found[0]['id']}")      # a list carries no documents
+        if any(bp["document"][k] != doc[k] for k in ("models", "values")):
+            sys.exit(f"{key} ({bp['id']}) has other values or runs another classifier than {source['key']}: "
+                     f"delete it or pick another")
+        log(f"reusing {key} ({bp['id']})")
+    else:
+        try:
+            bp = request("POST", f"{agents_base()}/blueprints",
+                         body={"blueprint_key": key, "project_id": project, "document": doc})
+        except SystemExit as e:
+            if "(403)" not in str(e):
+                raise
+            log(f"creating a blueprint is refused here, refitting instead: {str(e)[:200]}")
+            return None
+        log(f"created {key} ({bp['id']}): {source['key']}'s classifier, "
+            + ", ".join(f"{k} {v}" for k, v in values.items()))
+    return {"id": bp["id"], "key": bp["blueprint_key"], "values": {**source["values"], **values}}
+
+
 def upload_all(paths: list, jobs: int = 4) -> dict:
     """Platform file ids for `paths`, uploading only what the cache doesn't hold."""
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
