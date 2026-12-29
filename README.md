@@ -50,7 +50,7 @@ flowchart LR
   b --> k["package"]
   k --> db["deployment: batch"] --> sb["a session per file<br/>Stage 6"]
   k --> ds["deployment: serving"] --> ss["a session, <code>/query</code><br/>Stage 8"]
-  b -. "Stage 9: 1-trial optimization,<br/>embeddings on" .-> e["embeddings blueprint"] --> ek["package → batch sessions (library view)<br/>package → serving session (the app)"]
+  b -. "Stage 9: the same classifier,<br/>embeddings on" .-> e["embeddings blueprint"] --> ek["package → batch sessions (library view)<br/>package → serving session (the app)"]
 ```
 
 - **Skip the download:** Stage 1's prepared files and the role files are in the
@@ -122,7 +122,7 @@ git clone https://github.com/archetypeai/rare-event-detection-agent-example-pump
 cd rare-event-detection-agent-example-pump-quickstart
 python3 -m venv .venv
 source .venv/bin/activate          # every later command assumes this
-pip install -r requirements.txt    # numpy, pandas
+pip install -r requirements.txt    # numpy, pandas, the official python client
 cp .env.example .env               # then set ATAI_API_KEY (needed from Stage 4 on)
 ```
 
@@ -499,9 +499,10 @@ answers come back. The API key stays in the bridge, never in the browser.
   `output_embeddings: true`, and Stage 5's has it off. A bundle could switch it on
   per run; a package has no values, so
   [`fit/library_embeddings.py`](fit/library_embeddings.py) first makes a blueprint
-  with it on: a 1-trial optimization in the project at Stage 5's trial's point,
-  then promoted. Its prototypes are the class means of the same windows, so it
-  answers as Stage 5's blueprint. Run it once after each Stage 5.
+  with it on, created from Stage 5's document: the same classifier, in seconds. The
+  free trial can't create blueprints, so there it is a 1-trial optimization at Stage
+  5's trial's point, promoted: its prototypes are the class means of the same windows,
+  so it answers as Stage 5's blueprint. Run it once after each Stage 5.
 - **The embedding space is recomputed on the platform.** The promoted classifier
   can't be downloaded and no API returns embeddings, so `fit/library_embeddings.py`
   runs the 3 training files through the embeddings blueprint in batch (a package,
@@ -579,7 +580,7 @@ at which stage.
 | `prep/run_preflight.py`, `prep/preflight_static.py` | Stages 1a and 1c |
 | `prep/prepare_pump_events.py` | Stage 1b |
 | `prep/build_roles.py`, `prep/preflight_roles.py` | Stages 2 and 3 |
-| `red_api.py`, `fit/atai.py` | stdlib platform helpers: requests, uploads, polling, resume state |
+| `red_api.py`, `fit/atai.py` | platform helpers, on the official python client: the project, packages, deployments and sessions, uploads, polling, resume state |
 | `fit/optimize.py` | Stage 4 |
 | `fit/test.py` | Stage 5 |
 | `fit/deliver.py` | Stage 6, then Stage 7's scoring |

@@ -84,8 +84,9 @@ def main() -> int:
     print(f"already deleted: {len(gone & {t[2] for t in todo_all})}")
     test = load_state(state_path("test"))
     if test.get("blueprint"):
+        evals = ", ".join(e for e in test.get("evals") or [test.get("eval")] if e)
         print(f"stays: blueprint {test['blueprint']['key']}, the embeddings blueprint, optimization "
-              f"{test.get('optimization')} and eval {test.get('eval')}, and the project with its copy of red")
+              f"{test.get('optimization')} and eval {evals}, and the project with its copy of red")
     if not args.yes:
         print("\nnothing deleted: rerun with --yes")
         return 0

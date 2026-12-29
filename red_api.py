@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Minimal stdlib-only client for the Archetype AI Agents API (Agent Lifecycle 2.0).
+"""The Archetype AI Agents API (Agent Lifecycle 2.0) calls this example makes, on the official
+python client (https://github.com/archetypeai/python-client, `pip install archetypeai`).
 
 Shared by fit/ and prep/. Auth and endpoint come from the environment, with a local .env loaded if
 present: ATAI_API_KEY, ATAI_API_ENDPOINT.
@@ -7,16 +8,27 @@ present: ATAI_API_KEY, ATAI_API_ENDPOINT.
 from __future__ import annotations
 
 import csv
-import http.client
-import json
 import os
 import re
 import sys
+import tempfile
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-import uuid
+
+import requests
+from archetypeai import ApiError, ArchetypeAI
+
+RETRY_CODES = (502, 503, 504)
+_CLIENT: ArchetypeAI | None = None
+
+
+def client() -> ArchetypeAI:
+    """One client per run. `agent_skills` tells the platform these calls come from the agent
+    skills and their examples."""
+    global _CLIENT
+    if _CLIENT is None:
+        _CLIENT = ArchetypeAI(os.environ["ATAI_API_KEY"], api_endpoint=api_base(), client="agent_skills")
+    return _CLIENT
+
 
 def load_dotenv(path: str = ".env") -> None:
     if not os.path.exists(path):
@@ -91,7 +103,7 @@ def _wait_for(kind: str, obj_id: str, want: str, waiting: str, timeout_s: int = 
               exit: bool = True) -> dict:
     t0 = time.time()
     while True:
-        obj = request("GET", lifecycle_url(kind, obj_id))
+        obj = call(getattr(client().agents, kind).get, obj_id)
         if obj["status"] == want:
             return obj
         if obj["status"] != waiting or time.time() - t0 > timeout_s:
@@ -106,8 +118,7 @@ def create_package(blueprint_id: str, name: str) -> dict:
     blueprint and the models it resolves to (the Omega encoder, the fitted prototypes)
     and carries no values: it runs the blueprint exactly as promoted. Record its id
     before `package_ready`, so a build that fails or is interrupted can still be deleted."""
-    return request("POST", lifecycle_url("packages"),
-                   body={"blueprint_ids": [blueprint_id], "target": {"kind": "platform"}, "name": name})
+    return call(client().agents.packages.create, blueprint_id, name=name)
 
 
 def package_ready(package_id: str) -> dict:
@@ -138,7 +149,7 @@ def ready_package(state: dict, blueprint_id: str, name: str, save, log=print) ->
 def status_of(kind: str, obj_id: str) -> str | None:
     """An object's status, or None once it is gone (404)."""
     try:
-        return request("GET", lifecycle_url(kind, obj_id))["status"]
+        return call(getattr(client().agents, kind).get, obj_id)["status"]
     except SystemExit as e:
         if "(404)" in str(e):
             return None
@@ -149,7 +160,7 @@ def deploy(package_id: str, kind: str) -> dict:
     """Deploy a ready package as `batch` (ready at once) or `serving` (the agent placed on a
     worker and loaded, usually within seconds; it holds the worker until stopped). It
     starts `deploying`: record its id before `deployment_ready`."""
-    return request("POST", lifecycle_url("deployments"), body={"package_id": package_id, "kind": kind})
+    return call(client().agents.deployments.create, package_id, kind=kind)
 
 
 def deployment_ready(deployment_id: str) -> dict:
@@ -159,10 +170,8 @@ def deployment_ready(deployment_id: str) -> dict:
 def open_session(deployment_id: str, file_ids: list[str] | None = None) -> dict:
     """A batch session over `file_ids` (one output per input), or a serving session,
     queried at /sessions/{id}/query once `running`, when none are given."""
-    body = {"deployment_id": deployment_id}
-    if file_ids:
-        body["connectors"] = {"source": [{"type": "file", "id": f, "format": "csv"} for f in file_ids]}
-    return request("POST", lifecycle_url("sessions"), body=body)
+    source = [{"type": "file", "id": f, "format": "csv"} for f in file_ids] if file_ids else None
+    return call(client().agents.sessions.create, deployment_id, source=source)
 
 
 def wait_running(session_id: str) -> dict:
@@ -172,17 +181,18 @@ def wait_running(session_id: str) -> dict:
 def end(kind: str, obj_id: str) -> None:
     """Cancel a session still going, or stop a deployment still up, then delete it; a
     package is deleted as it is. An id already gone (404) counts as done."""
+    api = getattr(client().agents, kind)
     try:
-        obj = request("GET", lifecycle_url(kind, obj_id))
+        obj = call(api.get, obj_id)
     except SystemExit as e:
         if "(404)" in str(e):
             return
         raise
     if kind == "sessions" and obj["status"] not in TERMINAL:
-        request("POST", lifecycle_url(kind, obj_id, "/cancel"), body={}, idempotent=True)
+        call(api.cancel, obj_id, idempotent=True)
     if kind == "deployments" and obj["status"] not in ("stopped", "failed"):
-        request("POST", lifecycle_url(kind, obj_id, "/stop"), body={}, idempotent=True)
-    request("DELETE", lifecycle_url(kind, obj_id), raw=True)
+        call(api.stop, obj_id, idempotent=True)
+    call(api.delete, obj_id)
 
 
 def list_ids(kind: str, **query: str) -> list[str]:
@@ -190,73 +200,61 @@ def list_ids(kind: str, **query: str) -> list[str]:
     `GET /agents/sessions?deployment_id=…`), following the `after` cursor."""
     out, after = [], None
     while True:
-        url = lifecycle_url(kind) + "?" + urllib.parse.urlencode({**query, "limit": 1000})
-        if after:
-            url += f"&after={urllib.parse.quote(after)}"
-        page = request("GET", url)
+        page = call(getattr(client().agents, kind).list, limit=1000, after=after, **query)
         out += [r["id"] for r in page.get("data") or []]
         if not page.get("has_more"):
             return out
         after = page.get("next_cursor")
 
 
-def request(method: str, url: str, body=None, headers=None, raw: bool = False,
-            retries: int = 4, idempotent: bool | None = None):
-    """Call the API, retrying transient failures (network errors, 502/503/504) of calls that
-    are safe to repeat: GET, HEAD and DELETE, and POSTs marked idempotent (cancel, stop, a
-    serving query). A create POST never retries: a repeat could make a second object that
-    nothing records, such as a serving deployment holding a worker. Any other HTTP status
-    is the server's answer and exits.
+def call(method, *args, idempotent: bool = False, retries: int = 4, **kwargs):
+    """Call a client method, retrying transient failures past the client's own 3 attempts.
+
+    Polls run for hours, and a single DNS hiccup or socket timeout must not kill the script
+    while the platform job carries on with nobody to download its output. Only an outage
+    retries (no answer, or a 502-504); any other HTTP status is a real answer and exits.
+
+    A create whose response was lost may still have created its object, and resending it
+    would make a second one that nothing records, such as a serving deployment holding a
+    worker. So a POST that may have been applied exits too, unless the caller marks it
+    `idempotent` (cancel, stop, a serving query, an upload).
     """
-    if not (method in ("GET", "HEAD", "DELETE") if idempotent is None else idempotent):
-        retries = 0
-    data = json.dumps(body).encode() if body is not None else None
+    what = getattr(method, "__qualname__", str(method))
     for attempt in range(retries + 1):
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("Authorization", f"Bearer {os.environ['ATAI_API_KEY']}")
-        if body is not None:
-            req.add_header("Content-Type", "application/json")
-        for k, v in (headers or {}).items():
-            req.add_header(k, v)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                payload = resp.read()
-                return payload if raw else json.loads(payload or b"null")
-        except urllib.error.HTTPError as e:
-            if e.code not in (502, 503, 504) or attempt == retries:
-                sys.exit(f"{method} {url} failed ({e.code}): {e.read().decode(errors='replace')}")
-            print(f"  {method} {url}: HTTP {e.code}; retrying in {5 * (2 ** attempt)}s [{attempt + 1}/{retries}]")
-            time.sleep(5 * (2 ** attempt))
-            continue
-        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
-            if attempt == retries:
-                sys.exit(f"{method} {url} failed after {retries + 1} attempts: {e}")
+            return method(*args, **kwargs)
+        except ApiError as e:
+            if e.status_code is not None and e.status_code not in RETRY_CODES:
+                sys.exit(f"{what} failed ({e.status_code}): {e}")
+            if attempt == retries or (e.may_have_succeeded and not idempotent):
+                sys.exit(f"{what} failed after {attempt + 1} attempt(s): {e}")
             wait = 5 * (2 ** attempt)
-            print(f"  network error ({e}); retrying in {wait}s "
-                  f"[{attempt + 1}/{retries}]")
+            print(f"  {what}: no answer ({str(e)[:200]}); retrying in {wait}s [{attempt + 1}/{retries}]")
             time.sleep(wait)
 
 
+def request(method: str, url: str, body=None, raw: bool = False, idempotent: bool = False):
+    """One call by its URL, as the platform's HTTP docs write it, through the client's own
+    request helpers (its key, tag and retries). `raw` returns the bytes of a GET."""
+    api = client().agents.sessions                # any of the client's APIs carries the helpers
+    if method == "GET":
+        return call(api.requests_download, url).content if raw else call(api.requests_get, url)
+    if method == "DELETE":
+        return call(api.requests_delete, url)
+    return call(api.post_json, url, {} if body is None else body, idempotent=idempotent)
+
+
 def upload_file(path: str, rename: str | None = None) -> dict:
-    """POST a file to /api/files as multipart/form-data."""
-    boundary = uuid.uuid4().hex
-    filename = rename or os.path.basename(path)
-    content = open(path, "rb").read()
-    body = b"".join([
-        f"--{boundary}\r\n".encode(),
-        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode(),
-        b"Content-Type: text/csv\r\n\r\n",
-        content,
-        f"\r\n--{boundary}--\r\n".encode(),
-    ])
-    req = urllib.request.Request(f"{api_base()}/files", data=body, method="POST")
-    req.add_header("Authorization", f"Bearer {os.environ['ATAI_API_KEY']}")
-    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        sys.exit(f"upload of {path} failed ({e.code}): {e.read().decode(errors='replace')}")
+    """Upload a file as `rename` (default its own name). The client uploads under the path's
+    own name, so another name goes through a link; the same name again replaces the file."""
+    def send(p):
+        return call(client().files.local.upload, p, idempotent=True)
+    if rename in (None, os.path.basename(path)):
+        return send(path)
+    with tempfile.TemporaryDirectory() as d:
+        link = os.path.join(d, rename)
+        os.symlink(os.path.abspath(path), link)
+        return send(link)
 
 
 def poll_session(session_id: str, timeout_s: int, interval_s: int = 20) -> str:
@@ -268,9 +266,9 @@ def poll_session(session_id: str, timeout_s: int, interval_s: int = 20) -> str:
     status = "pending"
     while status not in TERMINAL and time.time() < deadline:
         time.sleep(interval_s)
-        ses = request("GET", lifecycle_url("sessions", session_id))
+        ses = call(client().agents.sessions.get, session_id)
         status = ses.get("status")
-        for ev in reversed(request("GET", lifecycle_url("sessions", session_id, "/events")).get("data", [])):
+        for ev in reversed(call(client().agents.sessions.get_events, session_id).get("data", [])):
             marker = f"{ev.get('created_at')}{ev.get('message')}"
             if marker not in seen:
                 seen.add(marker)
@@ -392,7 +390,7 @@ def download_results(session_id: str, out_path: str, input_csv: str | None = Non
     """Fetch /results and save the first output to out_path; with input_csv, wait
     until the output reaches the input's end (None if it never does)."""
     def _fetch():
-        r = request("GET", lifecycle_url("sessions", session_id, "/results"))
+        r = call(client().agents.sessions.get_results, session_id)
         return r.get("data", r if isinstance(r, list) else [])
 
     items = complete_results(_fetch)
@@ -416,8 +414,9 @@ def download_results(session_id: str, out_path: str, input_csv: str | None = Non
         # An absolute URL, or a session output's root path ("/api/files/<fil_…>/content"),
         # resolved against the deployment root, not against /api; it needs the bearer token.
         if ref.startswith("http"):
-            with urllib.request.urlopen(ref) as resp:
-                payload = resp.read()
+            resp = requests.get(ref, timeout=300)
+            resp.raise_for_status()
+            payload = resp.content
         else:
             base = api_base().removesuffix("/api") if ref.startswith("/api/") else api_base()
             payload = request("GET", f"{base}{ref}", raw=True)

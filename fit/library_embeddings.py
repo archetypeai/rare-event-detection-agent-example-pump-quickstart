@@ -12,11 +12,12 @@ return metrics and predictions, not embeddings. So the training windows are
 encoded again on the platform:
 
   1. an embeddings blueprint: a package runs a blueprint exactly as promoted and
-     can't turn an output on, so a 1-trial optimization in the project at
-     fit/test.py's trial's point (window, step 1, metric), with
-     `output_embeddings: true` pinned, then promoted. The prototypes it refits are
-     the class means of the same windows, so it answers as Stage 5's blueprint;
-     app-serving/'s bridge serves it for the live point;
+     can't turn an output on, so one is created from fit/test.py's blueprint's
+     document with `output_embeddings: true`: the same classifier, nothing refitted.
+     The free trial can't create blueprints, so there it is a 1-trial optimization at
+     the trial's point (window, step 1, metric), promoted: its prototypes are the class
+     means of the same windows, so it answers as Stage 5's blueprint. app-serving/'s
+     bridge serves it for the live point;
   2. a package of it, one batch deployment, and one session per training file
      (normal, breakdowns #1 and #2), in parallel. The step is the trial's, 1: every
      --step-th window (4 by default, a quarter of the 12,059 training windows: the
@@ -46,7 +47,7 @@ from pathlib import Path
 
 import numpy as np
 
-from atai import (COLUMN, OUT as FIT_OUT, PRIMARY, REPO, ROLES, agents_base, constant, example, load_dotenv,
+from atai import (COLUMN, OUT as FIT_OUT, PRIMARY, REPO, ROLES, agents_base, constant, derive, example, load_dotenv,
                   load_state, log, manifest, request, save_state, state_path, upload_all, wait)
 from red_api import (deploy, deployment_ready, download_results, end, open_session, poll_session, ready_package,
                      upload_file)
@@ -58,11 +59,18 @@ DIR = FIT_OUT / "library_embeddings"
 
 
 def embeddings_blueprint(m: dict, bp: dict, state: dict, save) -> dict:
-    """{id, key} of a blueprint at fit/test.py's trial's point with output_embeddings on: a
-    1-trial optimization in the project, then promoted. Resumable through `state`."""
+    """{id, key} of fit/test.py's blueprint with output_embeddings on, created from its
+    document; where that is refused (the free trial), a 1-trial optimization at its trial's
+    point, then promoted. Resumable through `state`."""
     if state.get("embeddings_blueprint"):
         return state["embeddings_blueprint"]
     if not state.get("embeddings_optimization"):
+        emb = derive(bp, {"output_embeddings": True}, f"{bp['key']}-emb", f"RED pump, embeddings on ({bp['key']})",
+                     f"{bp['key']}'s classifier and values with output_embeddings: true, for app-serving.")
+        if emb:
+            state.update(embeddings_blueprint={"id": emb["id"], "key": emb["key"]}, blueprint=bp["key"])
+            save()
+            return state["embeddings_blueprint"]
         base = load_state(state_path("project"))["base"]
         train = [(ROLES / f["file"], f["class"]) for f in m["training"]]
         val = [ROLES / f["file"] for f in m["validation"]]

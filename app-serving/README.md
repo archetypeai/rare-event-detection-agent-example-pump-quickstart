@@ -82,8 +82,9 @@ embeddings. So the training windows are encoded again, on the platform:
 python3 fit/library_embeddings.py     # after each Stage 5, from the repo root: the embeddings blueprint, 3 batch sessions, a few minutes
 ```
 
-It first makes the embeddings blueprint the bridge serves: a 1-trial optimization at
-Stage 5's trial's point with `output_embeddings: true`, then promoted. Then it runs
+It first makes the embeddings blueprint the bridge serves: Stage 5's document with
+`output_embeddings: true`, the same classifier (on the free trial, a 1-trial optimization
+at Stage 5's trial's point, promoted). Then it runs
 the 3 training files (normal operation and breakdowns #1 and #2) through it in
 **batch** (a package, one batch deployment, a session per file) at the trial's
 step 1, and keeps every 4th window: 3,016 of the 12,059 training windows, the ones
